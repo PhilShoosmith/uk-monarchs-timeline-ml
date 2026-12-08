@@ -16,15 +16,21 @@ if (!process.env.GEMINI_API_KEY && typeof process.loadEnvFile === 'function') {
 }
 
 function parseArgs(argv) {
-  const envPort = Number(process.env.PORT || process.env.npm_config_port);
-  let port = Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 3000;
-  let host = process.env.HOST || process.env.npm_config_host || '0.0.0.0';
-  let forceProd = false;
+  const lifecycle = process.env.npm_lifecycle_event || '';
+  const hasProdFlag = argv.includes('--prod');
+  const isProd =
+    hasProdFlag ||
+    lifecycle === 'start' ||
+    lifecycle === 'preview' ||
+    (process.env.NODE_ENV === 'production' && lifecycle !== 'dev');
+
+  let port = null;
+  let host = null;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--prod') {
-      forceProd = true;
+      continue;
     } else if (arg === '--port' && argv[i + 1]) {
       const parsed = Number(argv[++i]);
       if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
@@ -39,15 +45,32 @@ function parseArgs(argv) {
       host = argv[++i];
     } else if (arg.startsWith('--host=')) {
       host = arg.slice('--host='.length);
+    } else if (!arg.startsWith('-')) {
+      const numeric = Number(arg);
+      if (port === null && Number.isInteger(numeric) && numeric > 0 && numeric <= 65535) {
+        port = numeric;
+      } else if (host === null && arg && arg !== 'true' && arg !== 'false') {
+        host = arg;
+      }
     }
   }
 
-  const lifecycle = process.env.npm_lifecycle_event || '';
-  const isProd =
-    forceProd ||
-    lifecycle === 'start' ||
-    lifecycle === 'preview' ||
-    (process.env.NODE_ENV === 'production' && lifecycle !== 'dev');
+  if (port === null) {
+    const npmPort = Number(process.env.npm_config_port);
+    if (Number.isInteger(npmPort) && npmPort > 0 && npmPort <= 65535) {
+      port = npmPort;
+    } else if (isProd) {
+      const envPort = Number(process.env.PORT);
+      port = Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 3000;
+    } else {
+      port = 3000;
+    }
+  }
+
+  if (!host) {
+    const candidates = [process.env.HOST, process.env.npm_config_host];
+    host = candidates.find((h) => typeof h === 'string' && h.trim() && h !== 'true' && h !== 'false') || '0.0.0.0';
+  }
 
   return { port, host, isProd };
 }
@@ -449,6 +472,34 @@ async function startServer() {
       appType: 'spa',
     });
   }
+
+  let isShuttingDown = false;
+  const shutdown = async () => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    const forceExitTimer = setTimeout(() => process.exit(0), 2000);
+    forceExitTimer.unref();
+
+    try {
+      if (vite) {
+        await vite.close();
+      }
+    } catch {
+      // Ignore Vite close errors during shutdown
+    }
+
+    server.close(() => {
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+
+  server.on('error', (err) => {
+    console.error(`Server error on ${HOST}:${PORT}:`, err?.message || err);
+    process.exit(1);
+  });
 
   server.listen(PORT, HOST, () => {
     console.log(`Server running in ${IS_PROD ? 'production' : 'development'} mode at http://${HOST}:${PORT}`);
