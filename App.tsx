@@ -8,7 +8,6 @@ import MonarchCard from './components/MonarchCard';
 import Timeline from './components/Timeline';
 import Feedback from './components/Feedback';
 import EndScreen from './components/EndScreen';
-import { GoogleGenAI } from '@google/genai';
 import RAGModal from './components/RAGModal';
 import Confetti from './components/Confetti';
 import NextMonarchGuesser from './components/NextMonarchGuesser';
@@ -571,35 +570,22 @@ export const getGameMonarchs = (sourceMonarchs: Monarch[]): Monarch[] => {
     setRagSources([]);
 
     try {
-      const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-      if (!apiKey) {
-        throw new Error("API_KEY environment variable not set");
-      }
-      const ai = new GoogleGenAI({ apiKey });
-      const translatedName = t(monarch.name);
-      const targetLanguage = i18n.language?.startsWith('zh') ? 'Chinese' : i18n.language?.startsWith('ar') ? 'Arabic' : i18n.language?.startsWith('es') ? 'Spanish' : i18n.language?.startsWith('hi') ? 'Hindi' : i18n.language?.startsWith('ja') ? 'Japanese' : i18n.language?.startsWith('fr') ? 'French' : 'English';
-      
-      const prompt = `Search the internet for information about the British monarch ${monarch.name}. 
-      Write a brief history about them in an engaging and accessible tone. Focus on their rise to power, key events during their reign, and their legacy. Keep it concise, around 3-4 paragraphs.
-      
-      CRITICAL INSTRUCTION: You must translate the information you find on the internet on the fly and write your ENTIRE final response in ${targetLanguage}.`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt,
-        config: {
-          tools: [{googleSearch: {}}],
-        },
+      const response = await fetch('/api/gemini/learn-more', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          monarchName: monarch.name,
+          language: i18n.language || 'en',
+        }),
       });
 
-      setRagContent({ title: monarch.name, text: response.text, imageUrl: monarch.imageUrl });
-      const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      const sources = (groundingChunks as any[] || [])
-        .map(chunk => chunk.web)
-        .filter((web): web is GroundingSource => !!(web?.uri && web.title));
-      
-      const uniqueSources = Array.from(new Map(sources.map(item => [item.uri, item])).values());
-      setRagSources(uniqueSources);
+      if (!response.ok) {
+        throw new Error(`Server responded with status ${response.status}`);
+      }
+
+      const data: { text?: string; sources?: GroundingSource[] } = await response.json();
+      setRagContent({ title: monarch.name, text: data.text || '', imageUrl: monarch.imageUrl });
+      setRagSources(Array.isArray(data.sources) ? data.sources : []);
 
     } catch (error) {
       console.error("Error fetching data from Gemini API", error);
@@ -615,19 +601,23 @@ export const getGameMonarchs = (sourceMonarchs: Monarch[]): Monarch[] => {
     if (!ragContent || !ragContent.text) return;
     setIsRagTranslating(true);
     try {
-      const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-      if (!apiKey) throw new Error("API_KEY environment variable not set");
-      const ai = new GoogleGenAI({ apiKey });
-      const targetLanguage = i18n.language?.startsWith('zh') ? 'Chinese' : i18n.language?.startsWith('ar') ? 'Arabic' : i18n.language?.startsWith('es') ? 'Spanish' : i18n.language?.startsWith('hi') ? 'Hindi' : i18n.language?.startsWith('ja') ? 'Japanese' : i18n.language?.startsWith('fr') ? 'French' : 'English';
-      
-      const prompt = `Translate the following text into ${targetLanguage}. Maintain the original formatting and tone.\n\n${ragContent.text}`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt,
+      const response = await fetch('/api/gemini/translate-text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: ragContent.text,
+          language: i18n.language || 'en',
+        }),
       });
 
-      setRagContent(prev => prev ? { ...prev, text: response.text } : null);
+      if (!response.ok) {
+        throw new Error(`Server responded with status ${response.status}`);
+      }
+
+      const data: { text?: string } = await response.json();
+      if (data.text) {
+        setRagContent(prev => prev ? { ...prev, text: data.text! } : null);
+      }
     } catch (error) {
       console.error("Error translating content", error);
     } finally {

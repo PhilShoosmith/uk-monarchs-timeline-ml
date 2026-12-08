@@ -1,18 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GoogleGenAI } from '@google/genai';
 import { MonarchFamily } from '../data/monarchFamilies';
 import { TenureHighlightsData } from '../data/tenureHighlights';
-
-const apiKey = import.meta.env.VITE_GEMINI_API_KEY || '';
-let aiInstance: GoogleGenAI | null = null;
-
-function getAI(): GoogleGenAI | null {
-  if (!aiInstance && apiKey) {
-    aiInstance = new GoogleGenAI({ apiKey });
-  }
-  return aiInstance;
-}
 
 const memoryCache: Record<string, Record<string, string>> = {};
 
@@ -58,7 +47,7 @@ export function saveCachedTranslation(text: string, lang: string, translation: s
 }
 
 /**
- * Translates an array of English texts into the target language in a single batch request
+ * Translates an array of English texts into the target language via the server API
  */
 export async function batchTranslateTexts(
   texts: string[],
@@ -72,69 +61,48 @@ export async function batchTranslateTexts(
     return result;
   }
 
-  const langNames: Record<string, string> = {
-    fr: 'French',
-    es: 'Spanish',
-    zh: 'Chinese (Simplified)',
-    ar: 'Arabic',
-    hi: 'Hindi',
-    ja: 'Japanese',
-  };
-
-  const targetLangName = langNames[targetLangCode];
-  if (!targetLangName) {
+  const supportedLangs = new Set(['fr', 'es', 'zh', 'ar', 'hi', 'ja']);
+  if (!supportedLangs.has(targetLangCode)) {
     texts.forEach((t) => (result[t] = t));
     return result;
   }
 
   // Find strings needing translation
-  const needed: string[] = [];
+  const neededSet = new Set<string>();
   texts.forEach((t) => {
     const cached = getCachedTranslation(t, targetLangCode);
     if (cached) {
       result[t] = cached;
-    } else {
-      needed.push(t);
+    } else if (t) {
+      neededSet.add(t);
     }
   });
 
+  const needed = Array.from(neededSet);
   if (needed.length === 0) {
     return result;
   }
 
-  const ai = getAI();
-  if (!ai) {
-    needed.forEach((t) => (result[t] = t));
-    return result;
-  }
-
   try {
-    const prompt = `You are a professional historical translator.
-Translate each of the following historical statements or notes into natural, elegant, and grammatically accurate ${targetLangName}.
-Preserve historical names and dates accurately.
-Input is a JSON array of English strings.
-Output MUST be a valid JSON object mapping each exact English string key to its ${targetLangName} translated value.
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < needed.length; i += CHUNK_SIZE) {
+      const chunk = needed.slice(i, i + CHUNK_SIZE);
+      const response = await fetch('/api/gemini/translate-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          texts: chunk,
+          targetLangCode,
+        }),
+      });
 
-${JSON.stringify(needed, null, 2)}`;
+      if (!response.ok) {
+        throw new Error(`Translation server responded with status ${response.status}`);
+      }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: prompt,
-      config: { responseMimeType: 'application/json' },
-    });
-
-    const parsed = JSON.parse(response.text.trim());
-    if (parsed && typeof parsed === 'object') {
-      if (Array.isArray(parsed)) {
-        needed.forEach((orig, idx) => {
-          if (parsed[idx]) {
-            const val = String(parsed[idx]);
-            saveCachedTranslation(orig, targetLangCode, val);
-            result[orig] = val;
-          }
-        });
-      } else {
-        Object.entries(parsed).forEach(([k, v]) => {
+      const data: { translations?: Record<string, string> } = await response.json();
+      if (data?.translations && typeof data.translations === 'object') {
+        Object.entries(data.translations).forEach(([k, v]) => {
           const val = String(v);
           saveCachedTranslation(k, targetLangCode, val);
           result[k] = val;
